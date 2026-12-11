@@ -1,0 +1,40 @@
+---
+description: Customer anonymity — pbx3-oss repos are public; codenames only, ask when unsure
+alwaysApply: true
+---
+
+# Customer anonymity (mandatory)
+
+All `pbx3-oss/*` repos are **public**. Never put customer identities in anything that can reach GitHub: files, code comments, test fixtures, `debian/changelog`, commit messages, branch names, PR text.
+
+Real names, hosts, and session gossip belong in the **private** `~/GiT/pbx3-ops/` repo.
+
+## Use codenames
+
+- Refer to customer sites by codename only: **ATLAS**, **BEACON**, **CEDAR**, **DELTA**, **EMBER**, **GROVE**, **HARBOR**, **IVORY**, **JUNIPER**, **KESTREL**, …
+- In code and fixtures use the lowercase form as the tenant pkey / label (`grove`, `ivory`, …).
+- The codename → customer map is private: `~/Documents/ProxmoxDocs/workingdocs/CUSTOMER_CODENAMES.md` (never commit it, never quote real names from it).
+- New customer → add a codename there **first**, then write about it.
+
+## Never write
+
+Customer/company names, customer box hostnames or FQDNs, customer public IPs, customer trunk/DDI/account numbers or credentials, customer tenant or SIP domains, customer SSH key-file names, backup paths embedding a customer code, customer login usernames, real people's phone numbers. Never commit customer databases, table dumps, CDRs, or backups.
+
+For example numbers use Ofcom drama ranges (`07700 900xxx`, `020 7946 0xxx`).
+
+```text
+❌ Golden smoke on tenant <real customer pkey>; caller +44 79xx xxx xxx
+✅ Golden smoke on tenant ivory; caller +447700900810
+```
+
+## Fine to name
+
+Aelintra, Kildare, place names used as lab tenant labels (e.g. `duns`), pbx3 fleet nodes / tenant and phone shortuids / EIPs / key names (`pbx3test.pem`, `opensips.pem`), public carriers (Magrathea, Brindley, Gamma, voip-unlimited), phone makes, product defaults (`vcloudpbx.com` realm).
+
+## When in doubt — ask
+
+If you are unsure whether a name, host, domain, or number belongs to a customer, **stop and ask the user** before writing or committing it.
+
+## Before every commit
+
+Grep the staged diff and the commit message for the real names in the codename map. A pushed leak needs a full history rewrite and repo recreate.
