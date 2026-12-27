@@ -42,6 +42,8 @@ class FleetSbcController extends Controller
                     'setid' => (int) $d->setid,
                     'fleet_owned' => FleetDomainOwnership::isFleetOwned($d->attrs),
                     'label' => $label,
+                    'serving_country' => (DrGateway::parseAttrs($d->attrs)['country'] ?? '') ?: null,
+                    'tenant_shortuid' => (DrGateway::parseAttrs($d->attrs)['tenant'] ?? '') ?: null,
                 ];
             })
             ->values()
@@ -158,6 +160,10 @@ class FleetSbcController extends Controller
 
         $previous = (int) $domain->setid;
         $domain->setid = $destSetid;
+        $country = $request->input('serving_country');
+        if ($country !== null && ! FleetDomainOwnership::validCountry($country)) {
+            return response()->json(['message' => 'Invalid serving_country'], 422);
+        }
         $tenant = trim((string) $request->input('tenant_shortuid', ''));
         $label = trim((string) ($request->input('label') ?: $request->input('description') ?: ''));
         FleetDomainOwnership::stamp(
@@ -165,6 +171,12 @@ class FleetSbcController extends Controller
             $tenant !== '' ? $tenant : null,
             $label !== '' ? $label : null
         );
+        if ($country !== null) {
+            FleetDomainOwnership::stampCountry($domain, $country);
+            if (strlen((string) $domain->attrs) > 255) {
+                return response()->json(['message' => 'Domain attributes exceed 255 characters'], 422);
+            }
+        }
         $domain->save();
         $miOk = $mi->domainReload();
 
@@ -174,6 +186,7 @@ class FleetSbcController extends Controller
             'previous_setid' => $previous,
             'dest_setid' => $destSetid,
             'label' => FleetDomainOwnership::labelFromAttrs($domain->attrs),
+            'serving_country' => (DrGateway::parseAttrs($domain->attrs)['country'] ?? '') ?: null,
             'mi_reload_ok' => $miOk,
         ], $miOk ? 200 : 502);
     }
@@ -295,6 +308,10 @@ class FleetSbcController extends Controller
             ], 422);
         }
 
+        $country = $request->input('serving_country');
+        if ($country !== null && ! FleetDomainOwnership::validCountry($country)) {
+            return response()->json(['message' => 'Invalid serving_country'], 422);
+        }
         $tenant = trim((string) $request->input('tenant_shortuid', ''));
         $label = trim((string) ($request->input('label') ?: $request->input('description') ?: ''));
         $domain = Domain::query()->where('domain', $domainName)->first();
@@ -309,7 +326,6 @@ class FleetSbcController extends Controller
                 $tenant !== '' ? $tenant : null,
                 $label !== '' ? $label : null
             );
-            $domain->save();
             $created = true;
         } else {
             $domain->setid = $setid;
@@ -318,8 +334,14 @@ class FleetSbcController extends Controller
                 $tenant !== '' ? $tenant : null,
                 $label !== '' ? $label : null
             );
-            $domain->save();
         }
+        if ($country !== null) {
+            FleetDomainOwnership::stampCountry($domain, $country);
+            if (strlen((string) $domain->attrs) > 255) {
+                return response()->json(['message' => 'Domain attributes exceed 255 characters'], 422);
+            }
+        }
+        $domain->save();
         $miOk = $mi->domainReload();
 
         return response()->json([
@@ -328,6 +350,7 @@ class FleetSbcController extends Controller
             'domain' => $domainName,
             'setid' => $setid,
             'label' => FleetDomainOwnership::labelFromAttrs($domain->attrs),
+            'serving_country' => (DrGateway::parseAttrs($domain->attrs)['country'] ?? '') ?: null,
             'fleet_owned' => true,
             'mi_reload_ok' => $miOk,
         ], $miOk ? 200 : 502);

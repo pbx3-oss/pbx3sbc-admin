@@ -46,6 +46,9 @@ class EditDrGateway extends EditRecord
         $data['peer_role'] = $record->peerRole() ?: null;
         $dialect = $record->numberDialect();
         $data['number_dialect'] = $dialect !== '' ? $dialect : 'none';
+        $attrs = DrGateway::parseAttrs($record->attrs);
+        $data['short_call_country'] = ($attrs['country'] ?? '') !== '' ? $attrs['country'] : null;
+        $data['short_call_emergency'] = ($attrs['emergency'] ?? '') !== '' ? $attrs['emergency'] : 'default';
 
         return $data;
     }

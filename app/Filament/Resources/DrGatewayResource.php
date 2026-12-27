@@ -69,6 +69,31 @@ class DrGatewayResource extends Resource
                             ->helperText(fn (Forms\Get $get): string => implode(' · ', NumberDialect::examples($get('number_dialect'))))
                             ->live()
                             ->columnSpanFull(),
+                        Forms\Components\Select::make('short_call_country')
+                            ->label('Country for emergency calls and service codes')
+                            ->options([
+                                'GB' => 'United Kingdom (GB)',
+                                'IE' => 'Ireland (IE)',
+                                'US' => 'United States (US)',
+                                'CA' => 'Canada (CA)',
+                                'FR' => 'France (FR)',
+                                'DE' => 'Germany (DE)',
+                                'NL' => 'Netherlands (NL)',
+                                'CUSTOM' => 'Custom country',
+                            ])
+                            ->placeholder('Do not use for short calls')
+                            ->visible(fn (Forms\Get $get): bool => $get('peer_role') === DrGateway::ROLE_OUTBOUND)
+                            ->helperText('Emergency calls and non-emergency service codes from tenants in this country are sent to this carrier.'),
+                        Forms\Components\Select::make('short_call_emergency')
+                            ->label('Emergency call handling')
+                            ->options([
+                                'default' => 'Normal priority',
+                                'yes' => 'Prefer this carrier for emergency calls',
+                                'only' => 'Emergency calls only',
+                                'no' => 'Service codes only; no emergency calls',
+                            ])
+                            ->default('default')
+                            ->visible(fn (Forms\Get $get): bool => $get('peer_role') === DrGateway::ROLE_OUTBOUND),
                         Forms\Components\TextInput::make('address')
                             ->label('SIP address')
                             ->required()
@@ -321,6 +346,11 @@ class DrGatewayResource extends Resource
         $label = $data['carrier_label'] ?? null;
         $dialect = $data['number_dialect'] ?? null;
         unset($data['carrier_label'], $data['peer_role'], $data['number_dialect']);
+        $hasCountry = array_key_exists('short_call_country', $data);
+        $hasEmergency = array_key_exists('short_call_emergency', $data);
+        $shortCountry = (string) ($data['short_call_country'] ?? '');
+        $shortEmergency = (string) ($data['short_call_emergency'] ?? '');
+        unset($data['short_call_country'], $data['short_call_emergency']);
 
         // Asterisk homes are not carriers — never keep a stale carrier= slug.
         if ($role === DrGateway::ROLE_ASTERISK) {
@@ -335,6 +365,25 @@ class DrGatewayResource extends Resource
             is_string($role) ? $role : null,
             is_string($dialect) ? $dialect : null
         );
+        if (($hasCountry || $hasEmergency) && $role !== DrGateway::ROLE_ASTERISK && $role !== DrGateway::ROLE_INBOUND) {
+            $pairs = DrGateway::parseAttrs($gw->attrs);
+            if ($hasCountry) {
+                if ($shortCountry !== '') {
+                    $pairs['country'] = $shortCountry;
+                } else {
+                    unset($pairs['country']);
+                }
+            }
+            if ($hasEmergency) {
+                if (in_array($shortEmergency, ['yes', 'only', 'no'], true)) {
+                    $pairs['emergency'] = $shortEmergency;
+                } else {
+                    unset($pairs['emergency']);
+                }
+            }
+            $formatted = DrGateway::formatAttrs($pairs);
+            $gw->attrs = $formatted !== '' ? $formatted : null;
+        }
         $data['attrs'] = $gw->attrs;
 
         return $data;
