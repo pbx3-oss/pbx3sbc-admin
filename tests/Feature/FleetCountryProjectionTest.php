@@ -107,6 +107,43 @@ class FleetCountryProjectionTest extends TestCase
         $this->assertNull($r->getData(true)['serving_country']);
     }
 
+    public function test_move_preflight_checks_country_carriers(): void
+    {
+        Schema::create('dr_gateways', function (Blueprint $table) {
+            $table->increments('id');
+            $table->string('gwid');
+            $table->integer('state')->default(0);
+            $table->string('attrs')->nullable();
+        });
+        Schema::create('dr_rules', function (Blueprint $table) {
+            $table->increments('ruleid');
+            $table->integer('groupid');
+            $table->string('prefix')->nullable();
+            $table->string('gwlist');
+        });
+        Domain::query()->create(['domain' => 'france01.example.com', 'setid' => 1]);
+        DrGateway::query()->create(['gwid' => '1', 'state' => 0, 'attrs' => 'role=outbound;country=FR']);
+        DrGateway::query()->create(['gwid' => '2', 'state' => 1, 'attrs' => 'role=outbound;country=DE']);
+        \App\Models\DrRule::query()->create(['groupid' => 0, 'prefix' => '33', 'gwlist' => '1']);
+        \App\Models\DrRule::query()->create(['groupid' => 0, 'prefix' => '49', 'gwlist' => '2']);
+
+        $c = new FleetSbcController;
+        $check = fn (array $extra) => $c->preflight(new Request(array_merge([
+            'tenant_domain' => 'france01.example.com', 'dest_dispatcher_setid' => 2,
+        ], $extra)))->getData(true);
+
+        $this->assertTrue($check([])['ok']);
+        $fr = $check(['serving_country' => 'FR', 'dial_code' => '33']);
+        $this->assertTrue($fr['ok']);
+        $this->assertSame('FR', $fr['serving_country']);
+        $de = $check(['serving_country' => 'DE', 'dial_code' => '49']);
+        $this->assertFalse($de['ok']);
+        $this->assertSame(
+            ['country_emergency_carrier', 'country_outbound_carrier'],
+            array_column(array_filter($de['checks'], fn ($c) => ! $c['ok']), 'name')
+        );
+    }
+
     public function test_carrier_form_stores_country_and_emergency_priority(): void
     {
         $data = DrGatewayResource::applyCarrierFieldsToData([

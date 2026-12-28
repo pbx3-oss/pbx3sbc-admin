@@ -127,13 +127,86 @@ class FleetSbcController extends Controller
             ],
         ];
 
+        $response = ['current_setid' => $domain?->setid];
+        if ($request->has('serving_country')) {
+            $country = $request->input('serving_country');
+            $dialCode = $request->input('dial_code');
+            if (! FleetDomainOwnership::validCountry($country)) {
+                return response()->json(['message' => 'Invalid serving_country'], 422);
+            }
+            if (! (is_string($dialCode) || is_int($dialCode)) || ! preg_match('/^[1-9][0-9]{0,2}$/D', (string) $dialCode)) {
+                return response()->json(['message' => 'Invalid dial_code'], 422);
+            }
+            $dialCode = (string) $dialCode;
+            $emergency = [];
+            $active = [];
+            foreach (DrGateway::query()->where('state', 0)->orderBy('id')->get() as $gw) {
+                $attrs = [];
+                foreach (explode(';', str_replace(' ', '', (string) $gw->attrs)) as $part) {
+                    if (str_contains($part, '=')) {
+                        [$k, $v] = explode('=', $part, 2);
+                        $attrs[$k] = $v;
+                    }
+                }
+                if (in_array($attrs['role'] ?? '', ['asterisk', 'inbound'], true) || ($attrs['fleet'] ?? '') === 'node') {
+                    continue;
+                }
+                $active[(string) $gw->gwid] = true;
+                if (($attrs['country'] ?? '') === $country && ($attrs['emergency'] ?? '') !== 'no') {
+                    $emergency[] = (string) $gw->gwid;
+                }
+            }
+
+            $ordinary = [];
+            foreach (DrRule::query()->where('groupid', 0)->get() as $rule) {
+                $prefix = ltrim(trim((string) $rule->prefix), '+');
+                if (! (str_starts_with($prefix, $dialCode) || str_starts_with($dialCode, $prefix))) {
+                    continue;
+                }
+                foreach (explode(',', (string) $rule->gwlist) as $entry) {
+                    $entry = trim($entry);
+                    $ids = [$entry];
+                    if (str_starts_with($entry, '#')) {
+                        $ids = [];
+                        if (\Illuminate\Support\Facades\Schema::connection((new DrRule)->getConnectionName())->hasTable('dr_carriers')) {
+                            $carrier = \Illuminate\Support\Facades\DB::connection((new DrRule)->getConnectionName())
+                                ->table('dr_carriers')->where('carrierid', substr($entry, 1))->first();
+                            if ($carrier !== null && (int) ($carrier->state ?? 0) === 0) {
+                                $ids = array_map('trim', explode(',', (string) $carrier->gwlist));
+                            }
+                        }
+                    }
+                    foreach ($ids as $id) {
+                        if (isset($active[$id])) {
+                            $ordinary[] = $id;
+                        }
+                    }
+                }
+            }
+            $ordinary = array_values(array_unique($ordinary));
+            $checks[] = [
+                'name' => 'country_emergency_carrier',
+                'ok' => $emergency !== [],
+                'detail' => $emergency !== []
+                    ? 'Emergency carriers for '.$country.': '.implode(', ', $emergency)
+                    : 'No active SBC emergency carrier for '.$country,
+            ];
+            $checks[] = [
+                'name' => 'country_outbound_carrier',
+                'ok' => $ordinary !== [],
+                'detail' => $ordinary !== []
+                    ? 'Outbound carriers for +'.$dialCode.': '.implode(', ', $ordinary)
+                    : 'No active SBC outbound carrier route for +'.$dialCode,
+            ];
+            $response['serving_country'] = $country;
+        }
+
         $ok = collect($checks)->every(fn (array $c) => $c['ok']);
 
-        return response()->json([
+        return response()->json(array_merge([
             'ok' => $ok,
             'checks' => $checks,
-            'current_setid' => $domain?->setid,
-        ]);
+        ], $response));
     }
 
     public function repoint(Request $request, OpenSIPSMIService $mi): JsonResponse
