@@ -118,6 +118,19 @@ class FleetDomainOwnership
         $domain->attrs = DrGateway::formatAttrs($parsed);
     }
 
+    public static function validCountry(mixed $country): bool
+    {
+        return is_string($country)
+            && in_array($country, ['GB', 'IE', 'US', 'CA', 'FR', 'DE', 'NL', 'CUSTOM'], true);
+    }
+
+    public static function stampCountry(Domain $domain, string $country): void
+    {
+        $parsed = DrGateway::parseAttrs($domain->attrs);
+        $parsed['country'] = $country;
+        $domain->attrs = DrGateway::formatAttrs($parsed);
+    }
+
     /**
      * Rebuild attrs on save: preserve fleet/tenant/… keys; sync setid from column.
      */

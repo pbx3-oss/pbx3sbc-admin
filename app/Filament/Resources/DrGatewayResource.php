@@ -5,7 +5,10 @@ namespace App\Filament\Resources;
 use App\Filament\Resources\DrGatewayResource\Pages;
 use App\Models\DrGateway;
 use App\Models\DrRule;
+use App\Services\IdentityPolicy;
 use App\Services\NumberDialect;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Notifications\Notification;
@@ -69,6 +72,31 @@ class DrGatewayResource extends Resource
                             ->helperText(fn (Forms\Get $get): string => implode(' · ', NumberDialect::examples($get('number_dialect'))))
                             ->live()
                             ->columnSpanFull(),
+                        Forms\Components\Select::make('short_call_country')
+                            ->label('Country for emergency calls and service codes')
+                            ->options([
+                                'GB' => 'United Kingdom (GB)',
+                                'IE' => 'Ireland (IE)',
+                                'US' => 'United States (US)',
+                                'CA' => 'Canada (CA)',
+                                'FR' => 'France (FR)',
+                                'DE' => 'Germany (DE)',
+                                'NL' => 'Netherlands (NL)',
+                                'CUSTOM' => 'Custom country',
+                            ])
+                            ->placeholder('Do not use for short calls')
+                            ->visible(fn (Forms\Get $get): bool => $get('peer_role') === DrGateway::ROLE_OUTBOUND)
+                            ->helperText('Emergency calls and non-emergency service codes from tenants in this country are sent to this carrier.'),
+                        Forms\Components\Select::make('short_call_emergency')
+                            ->label('Emergency call handling')
+                            ->options([
+                                'default' => 'Normal priority',
+                                'yes' => 'Prefer this carrier for emergency calls',
+                                'only' => 'Emergency calls only',
+                                'no' => 'Service codes only; no emergency calls',
+                            ])
+                            ->default('default')
+                            ->visible(fn (Forms\Get $get): bool => $get('peer_role') === DrGateway::ROLE_OUTBOUND),
                         Forms\Components\TextInput::make('address')
                             ->label('SIP address')
                             ->required()
@@ -149,6 +177,26 @@ class DrGatewayResource extends Resource
                             ->nullable()
                             ->helperText('Escape hatch. Carrier/Role/Dialect above write carrier=, role=, dialect=; other keys are preserved on save.')
                             ->columnSpanFull(),
+                    ])
+                    ->columns(2),
+                Forms\Components\Section::make('Caller identity')
+                    ->description('Defaults follow the usual SIP-trunk recipe. Direct calls present the PBX caller ID on From and the tenant caller ID on P-Asserted-Identity. Hairpin calls keep the original caller on From, put the tenant caller ID on P-Asserted-Identity, and send the diverting PBX caller ID on Diversion. Failover uses the next carrier’s settings.')
+                    ->collapsed()
+                    ->visible(fn (Forms\Get $get): bool => $get('peer_role') === DrGateway::ROLE_OUTBOUND)
+                    ->schema([
+                        Forms\Components\Select::make('identity_direct_from')->label('Direct call From')->options(IdentityPolicy::CHOICES)->default('pbx'),
+                        Forms\Components\Select::make('identity_direct_pai')->label('Direct call P-Asserted-Identity')->options(IdentityPolicy::CHOICES)->default('tenant'),
+                        Forms\Components\Select::make('identity_same_from')->label('Same-carrier hairpin From')->options(IdentityPolicy::CHOICES)->default('original'),
+                        Forms\Components\Select::make('identity_same_pai')->label('Same-carrier hairpin P-Asserted-Identity')->options(IdentityPolicy::CHOICES)->default('tenant'),
+                        Forms\Components\Select::make('identity_cross_from')->label('Cross-carrier hairpin From')->options(IdentityPolicy::CHOICES)->default('original'),
+                        Forms\Components\Select::make('identity_cross_pai')->label('Cross-carrier hairpin P-Asserted-Identity')->options(IdentityPolicy::CHOICES)->default('tenant'),
+                        Forms\Components\Select::make('identity_diversion')->label('Diversion')->options(IdentityPolicy::DIVERSION)->default('pbx'),
+                        Forms\Components\TextInput::make('identity_from_number')->label('Explicit From number')->maxLength(16),
+                        Forms\Components\TextInput::make('identity_pai_number')->label('Explicit P-Asserted-Identity number')->maxLength(16),
+                        Forms\Components\TextInput::make('identity_carrier_clid')->label('Carrier caller ID')->maxLength(16),
+                        Forms\Components\Select::make('identity_from_format')->label('From format')->options(IdentityPolicy::FORMATS)->default('plus'),
+                        Forms\Components\Select::make('identity_pai_format')->label('P-Asserted-Identity format')->options(IdentityPolicy::FORMATS)->default('plus'),
+                        Forms\Components\Select::make('identity_diversion_format')->label('Diversion format')->options(IdentityPolicy::FORMATS)->default('plus'),
                     ])
                     ->columns(2),
             ]);
@@ -321,6 +369,16 @@ class DrGatewayResource extends Resource
         $label = $data['carrier_label'] ?? null;
         $dialect = $data['number_dialect'] ?? null;
         unset($data['carrier_label'], $data['peer_role'], $data['number_dialect']);
+        $hasCountry = array_key_exists('short_call_country', $data);
+        $hasEmergency = array_key_exists('short_call_emergency', $data);
+        $shortCountry = (string) ($data['short_call_country'] ?? '');
+        $shortEmergency = (string) ($data['short_call_emergency'] ?? '');
+        unset($data['short_call_country'], $data['short_call_emergency']);
+        foreach (array_keys($data) as $key) {
+            if (str_starts_with((string) $key, 'identity_')) {
+                unset($data[$key]);
+            }
+        }
 
         // Asterisk homes are not carriers — never keep a stale carrier= slug.
         if ($role === DrGateway::ROLE_ASTERISK) {
@@ -335,9 +393,109 @@ class DrGatewayResource extends Resource
             is_string($role) ? $role : null,
             is_string($dialect) ? $dialect : null
         );
+        if (($hasCountry || $hasEmergency) && $role !== DrGateway::ROLE_ASTERISK && $role !== DrGateway::ROLE_INBOUND) {
+            $pairs = DrGateway::parseAttrs($gw->attrs);
+            if ($hasCountry) {
+                if ($shortCountry !== '') {
+                    $pairs['country'] = $shortCountry;
+                } else {
+                    unset($pairs['country']);
+                }
+            }
+            if ($hasEmergency) {
+                if (in_array($shortEmergency, ['yes', 'only', 'no'], true)) {
+                    $pairs['emergency'] = $shortEmergency;
+                } else {
+                    unset($pairs['emergency']);
+                }
+            }
+            $formatted = DrGateway::formatAttrs($pairs);
+            $gw->attrs = $formatted !== '' ? $formatted : null;
+        }
         $data['attrs'] = $gw->attrs;
 
         return $data;
+    }
+
+    /** @param  array<string, mixed>  $form */
+    public static function identityPolicyFromForm(array $form): string
+    {
+        return IdentityPolicy::format([
+            'direct_from' => $form['identity_direct_from'] ?? '',
+            'direct_pai' => $form['identity_direct_pai'] ?? '',
+            'same_from' => $form['identity_same_from'] ?? '',
+            'same_pai' => $form['identity_same_pai'] ?? '',
+            'cross_from' => $form['identity_cross_from'] ?? '',
+            'cross_pai' => $form['identity_cross_pai'] ?? '',
+            'diversion' => $form['identity_diversion'] ?? '',
+            'from_number' => $form['identity_from_number'] ?? '',
+            'pai_number' => $form['identity_pai_number'] ?? '',
+            'carrier_clid' => $form['identity_carrier_clid'] ?? '',
+            'from_format' => $form['identity_from_format'] ?? '',
+            'pai_format' => $form['identity_pai_format'] ?? '',
+            'diversion_format' => $form['identity_diversion_format'] ?? '',
+        ]);
+    }
+
+    public static function saveCarrierIdentity(?string $carrier, string $policy): void
+    {
+        $carrier = DrGateway::normalizeCarrierSlug($carrier);
+        if ($carrier === '' || ! Schema::hasTable('pbx3_carrier_identity')) {
+            return;
+        }
+        if ($policy === '' || $policy === IdentityPolicy::format([
+            'direct_from' => 'pbx',
+            'direct_pai' => 'tenant',
+            'same_from' => 'original',
+            'same_pai' => 'tenant',
+            'cross_from' => 'original',
+            'cross_pai' => 'tenant',
+            'diversion' => 'pbx',
+            'from_format' => 'plus',
+            'pai_format' => 'plus',
+            'diversion_format' => 'plus',
+        ])) {
+            DB::table('pbx3_carrier_identity')->where('carrier', $carrier)->delete();
+            return;
+        }
+        DB::table('pbx3_carrier_identity')->updateOrInsert(
+            ['carrier' => $carrier],
+            ['policy' => $policy]
+        );
+    }
+
+    /** @return array<string, string> */
+    public static function identityFormFromCarrier(?string $carrier): array
+    {
+        $defaults = [
+            'identity_direct_from' => 'pbx',
+            'identity_direct_pai' => 'tenant',
+            'identity_same_from' => 'original',
+            'identity_same_pai' => 'tenant',
+            'identity_cross_from' => 'original',
+            'identity_cross_pai' => 'tenant',
+            'identity_diversion' => 'pbx',
+            'identity_from_number' => '',
+            'identity_pai_number' => '',
+            'identity_carrier_clid' => '',
+            'identity_from_format' => 'plus',
+            'identity_pai_format' => 'plus',
+            'identity_diversion_format' => 'plus',
+        ];
+        $carrier = DrGateway::normalizeCarrierSlug($carrier);
+        if ($carrier === '' || ! Schema::hasTable('pbx3_carrier_identity')) {
+            return $defaults;
+        }
+        $raw = (string) (DB::table('pbx3_carrier_identity')->where('carrier', $carrier)->value('policy') ?? '');
+        $pairs = IdentityPolicy::parse($raw);
+        foreach ($pairs as $key => $value) {
+            $formKey = 'identity_'.$key;
+            if (array_key_exists($formKey, $defaults)) {
+                $defaults[$formKey] = $value;
+            }
+        }
+
+        return $defaults;
     }
 
     public static function getPages(): array

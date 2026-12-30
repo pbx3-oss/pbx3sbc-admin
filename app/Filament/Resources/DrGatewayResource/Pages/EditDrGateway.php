@@ -46,6 +46,10 @@ class EditDrGateway extends EditRecord
         $data['peer_role'] = $record->peerRole() ?: null;
         $dialect = $record->numberDialect();
         $data['number_dialect'] = $dialect !== '' ? $dialect : 'none';
+        $attrs = DrGateway::parseAttrs($record->attrs);
+        $data['short_call_country'] = ($attrs['country'] ?? '') !== '' ? $attrs['country'] : null;
+        $data['short_call_emergency'] = ($attrs['emergency'] ?? '') !== '' ? $attrs['emergency'] : 'default';
+        $data = array_merge($data, DrGatewayResource::identityFormFromCarrier($slug));
 
         return $data;
     }
@@ -54,13 +58,24 @@ class EditDrGateway extends EditRecord
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
+    /** @var array<string, mixed> */
+    protected array $identityForm = [];
+
     protected function mutateFormDataBeforeSave(array $data): array
     {
+        $this->identityForm = $data;
+
         return DrGatewayResource::applyCarrierFieldsToData($data);
     }
 
     protected function afterSave(): void
     {
+        /** @var DrGateway $record */
+        $record = $this->getRecord();
+        DrGatewayResource::saveCarrierIdentity(
+            $record->carrierSlug(),
+            DrGatewayResource::identityPolicyFromForm($this->identityForm)
+        );
         if (app(OpenSIPSMIService::class)->drReload()) {
             Notification::make()
                 ->title('Peer saved')
